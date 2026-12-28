@@ -1,0 +1,27 @@
+{
+  "name": "growwithai/website-connector",
+  "description": "Official GrowWithAI Custom Website Connector SDK for PHP and Laravel implementing Protocol v1.",
+  "type": "library",
+  "license": "MIT",
+  "require": {
+    "php": ">=8.1",
+    "ext-json": "*",
+    "ext-openssl": "*",
+    "ext-pdo": "*"
+  },
+  "autoload": {
+    "psr-4": {
+      "GrowWithAI\\WebsiteConnector\\": "src/"
+    }
+  },
+  "extra": {
+    "laravel": {
+      "providers": [
+        "GrowWithAI\\WebsiteConnector\\Laravel\\GrowWithAiConnectorServiceProvider"
+      ]
+    }
+  },
+  "scripts": {
+    "test": "php tests/run_tests.php"
+  }
+}
