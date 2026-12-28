@@ -1,0 +1,106 @@
+{
+  "protocolVersion": "1.0",
+  "schemaVersion": "2026-01",
+  "fixedNowTimestamp": 1798280000,
+  "credentials": {
+    "siteId": "gwa_site_demo_001",
+    "keyId": "gwa_key_primary_001",
+    "signingSecret": "gwhmac_test_secret_vector_1234567890abcdef",
+    "secondaryKeyId": "gwa_key_rotated_002",
+    "secondarySigningSecret": "gwhmac_rotated_secret_vector_abcdef123456"
+  },
+  "validCases": [
+    {
+      "method": "GET",
+      "path": "/api/growwithai/v1/health",
+      "siteId": "gwa_site_demo_001",
+      "keyId": "gwa_key_primary_001",
+      "timestamp": 1798280000,
+      "nonce": "nonce_vec_get_health_001",
+      "idempotencyKey": "",
+      "rawBody": "",
+      "contentSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "canonicalString": "GET\n/api/growwithai/v1/health\n1798280000\nnonce_vec_get_health_001\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n",
+      "expectedSignature": "v1=497ab5c7af4c542c9ee04d66876b87c47d32cecbad3e9a02e72e5a6110a89807"
+    },
+    {
+      "method": "POST",
+      "path": "/api/growwithai/v1/articles",
+      "siteId": "gwa_site_demo_001",
+      "keyId": "gwa_key_primary_001",
+      "timestamp": 1798280000,
+      "nonce": "nonce_vec_post_art_002",
+      "idempotencyKey": "idem-vec-article-002",
+      "rawBody": "{\"schemaVersion\":\"2026-01\",\"externalArticleId\":\"gwa-art-vec-001\",\"title\":\"Cross-Language Protocol Vector Article\",\"slug\":\"cross-language-protocol-vector-article\",\"excerpt\":\"Summary text\",\"contentHtml\":\"<p>Hello GrowWithAI Protocol v1</p>\",\"contentMarkdown\":\"Hello GrowWithAI Protocol v1\",\"seoTitle\":\"SEO Vector Title\",\"seoDescription\":\"SEO Vector Desc\",\"categories\":[\"Engineering\",\"AI\"],\"tags\":[\"protocol\",\"sdk\"],\"status\":\"published\"}",
+      "contentSha256": "f7c502410e32bd100436ebe976780d645ceb6daa20d2434a19ecce61325c622d",
+      "canonicalString": "POST\n/api/growwithai/v1/articles\n1798280000\nnonce_vec_post_art_002\nf7c502410e32bd100436ebe976780d645ceb6daa20d2434a19ecce61325c622d\nidem-vec-article-002",
+      "expectedSignature": "v1=345aca181c879dc268be3e25f3ccb8fc6d28b8212e439711868f9f7cd6c5f519"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/growwithai/v1/articles/gwa-art-vec-001",
+      "siteId": "gwa_site_demo_001",
+      "keyId": "gwa_key_rotated_002",
+      "timestamp": 1798280050,
+      "nonce": "nonce_vec_patch_art_003",
+      "idempotencyKey": "idem-vec-patch-003",
+      "rawBody": "{\"title\":\"Updated Vector Title\",\"status\":\"published\"}",
+      "contentSha256": "a533847acb78fa6142f18991b10c441ce37c057384b96caf64411799b568c132",
+      "canonicalString": "PATCH\n/api/growwithai/v1/articles/gwa-art-vec-001\n1798280050\nnonce_vec_patch_art_003\na533847acb78fa6142f18991b10c441ce37c057384b96caf64411799b568c132\nidem-vec-patch-003",
+      "expectedSignature": "v1=6970078adb8784d0cfae7a5e2687aa787725619540cac7ba38aff6509b0380ed"
+    }
+  ],
+  "invalidCases": [
+    {
+      "name": "invalid_signature",
+      "case": {
+        "method": "GET",
+        "path": "/api/growwithai/v1/health",
+        "siteId": "gwa_site_demo_001",
+        "keyId": "gwa_key_primary_001",
+        "timestamp": 1798280000,
+        "nonce": "nonce_bad_sig_001",
+        "idempotencyKey": "",
+        "rawBody": "",
+        "contentSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "canonicalString": "GET\n/api/growwithai/v1/health\n1798280000\nnonce_bad_sig_001\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n",
+        "expectedSignature": "v1=0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "expectedStatus": 401
+    },
+    {
+      "name": "expired_timestamp",
+      "case": {
+        "method": "GET",
+        "path": "/api/growwithai/v1/health",
+        "siteId": "gwa_site_demo_001",
+        "keyId": "gwa_key_primary_001",
+        "timestamp": 1798270000,
+        "nonce": "nonce_expired_001",
+        "idempotencyKey": "",
+        "rawBody": "",
+        "contentSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "canonicalString": "GET\n/api/growwithai/v1/health\n1798270000\nnonce_expired_001\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n",
+        "expectedSignature": "v1=d032d1a944be199a9f9e5699a37a641d27418552998eb6f5920c512f73baab28"
+      },
+      "expectedStatus": 401
+    },
+    {
+      "name": "altered_body_after_signing",
+      "case": {
+        "method": "POST",
+        "path": "/api/growwithai/v1/articles",
+        "siteId": "gwa_site_demo_001",
+        "keyId": "gwa_key_primary_001",
+        "timestamp": 1798280000,
+        "nonce": "nonce_tamper_001",
+        "idempotencyKey": "idem-tamper-1",
+        "rawBody": "{\"title\":\"Tampered\"}",
+        "contentSha256": "9cdb06aaab5508b83da531c16409b66a95cdc49276df3e11199aece2ebdcf57e",
+        "canonicalString": "POST\n/api/growwithai/v1/articles\n1798280000\nnonce_tamper_001\n9cdb06aaab5508b83da531c16409b66a95cdc49276df3e11199aece2ebdcf57e\nidem-tamper-1",
+        "expectedSignature": "v1=a5a0f1d8bb6798ab08f02808fcb18f9ab8374c54a270dcad74e337baf877028a"
+      },
+      "expectedStatus": 401
+    }
+  ]
+}

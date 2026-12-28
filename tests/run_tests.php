@@ -9,7 +9,10 @@ use GrowWithAI\WebsiteConnector\CanonicalSigner;
 use GrowWithAI\WebsiteConnector\ConnectorRouter;
 use GrowWithAI\WebsiteConnector\MediaDownloader;
 
-$vectorsPath = __DIR__ . '/../../website-connector-protocol/vectors/protocol-v1-vectors.json';
+$monorepoVectorsPath = __DIR__ . '/../../website-connector-protocol/vectors/protocol-v1-vectors.json';
+$vectorsPath = is_file($monorepoVectorsPath)
+    ? $monorepoVectorsPath
+    : __DIR__ . '/fixtures/protocol-v1-vectors.json';
 $vectors = json_decode((string) file_get_contents($vectorsPath), true, 512, JSON_THROW_ON_ERROR);
 
 function assertTrue(bool $cond, string $msg): void
