@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace GrowWithAI\WebsiteConnector\Contracts;
+namespace GrowAImaster\WebsiteConnector\Contracts;
 
 interface IdempotencyStoreInterface
 {

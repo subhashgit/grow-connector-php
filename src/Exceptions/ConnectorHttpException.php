@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace GrowWithAI\WebsiteConnector\Exceptions;
+namespace GrowAImaster\WebsiteConnector\Exceptions;
 
 class ConnectorHttpException extends \RuntimeException
 {

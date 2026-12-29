@@ -2,14 +2,14 @@
 
 declare(strict_types=1);
 
-namespace GrowWithAI\WebsiteConnector\Adapters;
+namespace GrowAImaster\WebsiteConnector\Adapters;
 
-use GrowWithAI\WebsiteConnector\Contracts\DatabaseAdapterInterface;
-use GrowWithAI\WebsiteConnector\Contracts\IdempotencyStoreInterface;
-use GrowWithAI\WebsiteConnector\Contracts\NonceStoreInterface;
+use GrowAImaster\WebsiteConnector\Contracts\DatabaseAdapterInterface;
+use GrowAImaster\WebsiteConnector\Contracts\IdempotencyStoreInterface;
+use GrowAImaster\WebsiteConnector\Contracts\NonceStoreInterface;
 
 /**
- * Laravel Eloquent + PDO wrapper bridging Laravel's DB/Eloquent models into GrowWithAI Protocol v1
+ * Laravel Eloquent + PDO wrapper bridging Laravel's DB/Eloquent models into GrowAImaster Protocol v1
  * while keeping connector nonces & idempotency inside dedicated connector tables (`gwa_nonces`, `gwa_idempotency`).
  */
 class LaravelEloquentAdapter implements DatabaseAdapterInterface, NonceStoreInterface, IdempotencyStoreInterface
@@ -58,7 +58,7 @@ class LaravelEloquentAdapter implements DatabaseAdapterInterface, NonceStoreInte
     public function deleteArticle(string $externalArticleId): bool
     {
         if ($this->deleteArticle === null) {
-            throw new \GrowWithAI\WebsiteConnector\Exceptions\ConnectorHttpException(
+            throw new \GrowAImaster\WebsiteConnector\Exceptions\ConnectorHttpException(
                 'NOT_SUPPORTED',
                 'Delete callback is not configured on LaravelEloquentAdapter.',
                 501

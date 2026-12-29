@@ -2,12 +2,12 @@
 
 declare(strict_types=1);
 
-namespace GrowWithAI\WebsiteConnector;
+namespace GrowAImaster\WebsiteConnector;
 
-use GrowWithAI\WebsiteConnector\Contracts\DatabaseAdapterInterface;
-use GrowWithAI\WebsiteConnector\Contracts\IdempotencyStoreInterface;
-use GrowWithAI\WebsiteConnector\Contracts\NonceStoreInterface;
-use GrowWithAI\WebsiteConnector\Exceptions\ConnectorHttpException;
+use GrowAImaster\WebsiteConnector\Contracts\DatabaseAdapterInterface;
+use GrowAImaster\WebsiteConnector\Contracts\IdempotencyStoreInterface;
+use GrowAImaster\WebsiteConnector\Contracts\NonceStoreInterface;
+use GrowAImaster\WebsiteConnector\Exceptions\ConnectorHttpException;
 
 class ConnectorRouter
 {
@@ -56,8 +56,14 @@ class ConnectorRouter
 
         $pathOnly = explode('?', $path, 2)[0];
         $normalized = $pathOnly !== '/' ? rtrim($pathOnly, '/') : '/';
-        $pos = strpos($normalized, '/api/growwithai/v1');
-        $subRoute = $pos !== false ? substr($normalized, $pos + strlen('/api/growwithai/v1')) : $normalized;
+        $subRoute = $normalized;
+        foreach (['/api/growaimaster/v1', '/api/growwithai/v1'] as $prefix) {
+            $pos = strpos($normalized, $prefix);
+            if ($pos !== false) {
+                $subRoute = substr($normalized, $pos + strlen($prefix));
+                break;
+            }
+        }
         if ($subRoute === '') {
             $subRoute = '/';
         }
@@ -132,7 +138,7 @@ class ConnectorRouter
                     'body' => [
                         'ok' => false,
                         'status' => 'unconfigured',
-                        'connector' => 'growwithai-website-connector',
+                        'connector' => 'growaimaster-website-connector',
                         'connectorVersion' => CanonicalSigner::SDK_VERSION,
                         'protocolVersion' => CanonicalSigner::PROTOCOL_VERSION,
                         'authenticationReady' => false,
@@ -149,13 +155,19 @@ class ConnectorRouter
 
         if ($normMethod === 'GET' && ($subRoute === '/health' || $subRoute === '/')) {
             $dbOk = $adapter->healthCheck();
+            $storageMode = method_exists($adapter, 'getStorageMode') ? $adapter->getStorageMode() : ($config['storageMode'] ?? 'connector_fallback');
+            $dbType = method_exists($adapter, 'getDatabaseType') ? $adapter->getDatabaseType() : 'unknown';
+            $ormAdapter = method_exists($adapter, 'getOrmAdapter') ? $adapter->getOrmAdapter() : null;
+            $caps = $adapter->capabilities();
+            $caps['schemaDiscovery'] = method_exists($adapter, 'discoverSchema');
+            $caps['nativeMapping'] = method_exists($adapter, 'validateMapping');
             return [
                 'status' => $dbOk ? 200 : 503,
                 'headers' => $baseHeaders,
                 'body' => [
                     'ok' => $dbOk,
                     'status' => $dbOk ? 'healthy' : 'error',
-                    'connector' => 'growwithai-website-connector',
+                    'connector' => 'growaimaster-website-connector',
                     'connectorVersion' => CanonicalSigner::SDK_VERSION,
                     'protocolVersion' => CanonicalSigner::PROTOCOL_VERSION,
                     'schemaVersion' => CanonicalSigner::SCHEMA_VERSION,
@@ -163,13 +175,19 @@ class ConnectorRouter
                     'framework' => (string) ($config['framework'] ?? 'php'),
                     'authenticationReady' => true,
                     'databaseAdapterReady' => $dbOk,
-                    'capabilities' => $adapter->capabilities(),
+                    'storageMode' => $storageMode,
+                    'databaseType' => $dbType,
+                    'ormAdapter' => $ormAdapter,
+                    'capabilities' => $caps,
                     'timestamp' => gmdate('c'),
                 ],
             ];
         }
 
         if ($normMethod === 'GET' && $subRoute === '/capabilities') {
+            $caps = $adapter->capabilities();
+            $caps['schemaDiscovery'] = method_exists($adapter, 'discoverSchema');
+            $caps['nativeMapping'] = method_exists($adapter, 'validateMapping');
             return [
                 'status' => 200,
                 'headers' => $baseHeaders,
@@ -178,12 +196,89 @@ class ConnectorRouter
                     'protocolVersion' => CanonicalSigner::PROTOCOL_VERSION,
                     'connectorVersion' => CanonicalSigner::SDK_VERSION,
                     'siteId' => $config['credentials']['siteId'],
-                    'capabilities' => $adapter->capabilities(),
+                    'storageMode' => method_exists($adapter, 'getStorageMode') ? $adapter->getStorageMode() : ($config['storageMode'] ?? 'connector_fallback'),
+                    'databaseType' => method_exists($adapter, 'getDatabaseType') ? $adapter->getDatabaseType() : 'unknown',
+                    'ormAdapter' => method_exists($adapter, 'getOrmAdapter') ? $adapter->getOrmAdapter() : null,
+                    'capabilities' => $caps,
                 ],
             ];
         }
 
+        if ($normMethod === 'GET' && ($subRoute === '/schema' || $subRoute === '/models')) {
+            if (!method_exists($adapter, 'discoverSchema')) {
+                return [
+                    'status' => 200,
+                    'headers' => $baseHeaders,
+                    'body' => [
+                        'ok' => true,
+                        'storageMode' => 'connector_fallback',
+                        'databaseType' => 'unknown',
+                        'ormAdapter' => null,
+                        'schemaVersionHash' => 'fallback_static',
+                        'candidateModels' => [],
+                        'recommendedModel' => null,
+                        'suggestedMapping' => null,
+                        'discoveredAt' => gmdate('c'),
+                    ],
+                ];
+            }
+            $schemaRes = $adapter->discoverSchema();
+            if ($subRoute === '/models') {
+                $modelsSummary = array_map(static fn(array $m): array => [
+                    'name' => $m['name'],
+                    'tableName' => $m['tableName'],
+                    'confidenceScore' => $m['confidenceScore'],
+                    'matchedSignals' => $m['matchedSignals'] ?? [],
+                    'fieldCount' => count($m['fields'] ?? []),
+                    'relationshipCount' => count($m['relationships'] ?? []),
+                ], $schemaRes['candidateModels'] ?? []);
+                return [
+                    'status' => 200,
+                    'headers' => $baseHeaders,
+                    'body' => [
+                        'ok' => true,
+                        'storageMode' => $schemaRes['storageMode'] ?? 'native',
+                        'databaseType' => $schemaRes['databaseType'] ?? 'unknown',
+                        'ormAdapter' => $schemaRes['ormAdapter'] ?? null,
+                        'schemaVersionHash' => $schemaRes['schemaVersionHash'] ?? '',
+                        'recommendedModel' => $schemaRes['recommendedModel'] ?? null,
+                        'models' => $modelsSummary,
+                    ],
+                ];
+            }
+            return ['status' => 200, 'headers' => $baseHeaders, 'body' => NativeSchemaMapper::formatHttpPayload($schemaRes)];
+        }
+
+        if ($normMethod === 'POST' && ($subRoute === '/mapping/validate' || $subRoute === '/mapping/preview')) {
+            $reqJson = json_decode($rawBody !== '' ? $rawBody : '{}', true);
+            if (!is_array($reqJson)) {
+                return ['status' => 400, 'headers' => $baseHeaders, 'body' => ['ok' => false, 'error' => ['code' => 'INVALID_JSON', 'message' => 'Request body must be valid JSON.']]];
+            }
+            $fn = ($subRoute === '/mapping/preview' && method_exists($adapter, 'previewMapping')) ? 'previewMapping' : 'validateMapping';
+            if (!method_exists($adapter, $fn)) {
+                return ['status' => 501, 'headers' => $baseHeaders, 'body' => ['ok' => false, 'error' => ['code' => 'SCHEMA_DISCOVERY_NOT_SUPPORTED', 'message' => 'Adapter does not support native mapping validation.']]];
+            }
+            $report = $adapter->$fn($reqJson);
+            return ['status' => !empty($report['valid']) ? 200 : 422, 'headers' => $baseHeaders, 'body' => NativeSchemaMapper::formatHttpPayload($report)];
+        }
+
+        if ($normMethod === 'POST' && $subRoute === '/cache/revalidate') {
+            $reqJson = json_decode($rawBody !== '' ? $rawBody : '{}', true);
+            if (is_callable($config['cacheRevalidator'] ?? null)) {
+                $out = ($config['cacheRevalidator'])(is_array($reqJson) ? $reqJson : []);
+                return ['status' => 200, 'headers' => $baseHeaders, 'body' => array_merge(['ok' => true], is_array($out) ? $out : [])];
+            }
+            return ['status' => 200, 'headers' => $baseHeaders, 'body' => ['ok' => true, 'revalidatedPaths' => [], 'revalidatedTags' => [], 'message' => 'Dynamic DB reads active; no cache layer purge required.']];
+        }
+
+        if (($normMethod === 'GET' || $normMethod === 'POST') && ($subRoute === '/sitemap' || $subRoute === '/sitemap/status')) {
+            return ['status' => 200, 'headers' => $baseHeaders, 'body' => ['ok' => true, 'supported' => false, 'sitemapUrl' => rtrim((string) ($config['siteUrl'] ?? ''), '/') . '/sitemap.xml', 'lastUpdatedAt' => gmdate('c')]];
+        }
+
         if ($normMethod === 'POST' && ($subRoute === '/articles' || $subRoute === '/test-draft')) {
+            if (($config['storageMode'] ?? null) === 'native' && empty($config['allowConnectorFallback']) && !method_exists($adapter, 'discoverSchema')) {
+                return ['status' => 409, 'headers' => $baseHeaders, 'body' => ['ok' => false, 'error' => ['code' => 'NATIVE_SCHEMA_NOT_CONFIGURED', 'message' => 'Native storage mode requires a native database schema adapter.']]];
+            }
             $payload = json_decode($rawBody !== '' ? $rawBody : '{}', true);
             if (!is_array($payload) || empty($payload['externalArticleId']) || empty($payload['title']) || empty($payload['contentHtml'])) {
                 return [
@@ -252,6 +347,17 @@ class ConnectorRouter
                 $payload['sanitizedHtml'] = HtmlSanitizer::sanitizeHtml((string) $payload['contentHtml']);
                 $payload['storedFeaturedImageUrl'] = $storedImageUrl;
                 $created = $adapter->createArticle($payload);
+                $caps = $adapter->capabilities();
+                $unsupported = [];
+                if (empty($caps['seoMetadata']) && (!empty($payload['seoTitle']) || !empty($payload['seoDescription']))) {
+                    $unsupported[] = 'seoMetadata';
+                }
+                if (empty($caps['categories']) && !empty($payload['categories'])) {
+                    $unsupported[] = 'categories';
+                }
+                if (empty($caps['tags']) && !empty($payload['tags'])) {
+                    $unsupported[] = 'tags';
+                }
                 $body = [
                     'ok' => true,
                     'externalArticleId' => $created['externalArticleId'],
@@ -260,7 +366,7 @@ class ConnectorRouter
                     'status' => $created['status'],
                     'publishedUrl' => $created['publishedUrl'],
                     'featuredImageUrl' => $created['featuredImageUrl'] ?? $storedImageUrl,
-                    'unsupportedFields' => [],
+                    'unsupportedFields' => array_values(array_unique(array_merge($unsupported, $created['unsupportedFields'] ?? []))),
                     'updatedAt' => $created['updatedAt'],
                     'deduplicated' => false,
                 ];
@@ -377,6 +483,11 @@ class ConnectorRouter
                     ],
                 ];
             }
+        }
+
+        if (preg_match('#^/operations/([^/]+)$#', $subRoute, $opM)) {
+            $opId = rawurldecode($opM[1]);
+            return ['status' => 404, 'headers' => $baseHeaders, 'body' => ['ok' => false, 'error' => ['code' => 'OPERATION_NOT_FOUND', 'message' => "Async operation '{$opId}' not found."]]];
         }
 
         return [

@@ -2,14 +2,14 @@
 
 declare(strict_types=1);
 
-namespace GrowWithAI\WebsiteConnector;
+namespace GrowAImaster\WebsiteConnector;
 
-use GrowWithAI\WebsiteConnector\Adapters\PdoConnectorStore;
+use GrowAImaster\WebsiteConnector\Adapters\PdoConnectorStore;
 
 /**
- * Zero-boilerplate entrypoint for GrowWithAI Protocol v1 PHP integrations.
+ * Zero-boilerplate entrypoint for GrowAImaster Protocol v1 PHP integrations.
  */
-final class GrowWithAiConnector
+final class GrowAImasterConnector
 {
     /** @var array<string, PdoConnectorStore> */
     private static array $stores = [];
@@ -110,21 +110,27 @@ final class GrowWithAiConnector
             is_array($options['server'] ?? null) ? $options['server'] : null,
             $siteUrl
         );
-        $blogBase = self::readEnv('GROWWITHAI_BLOG_BASE_PATH') ?: '/blog';
-        $dsn = (string) ($options['dsn'] ?? self::readEnv('GROWWITHAI_DATABASE_URL') ?: self::readEnv('DB_DSN'));
-        $dbPath = (string) ($options['dbPath'] ?? (self::readEnv('GROWWITHAI_SQLITE_PATH') ?: self::readEnv('GWA_SQLITE_PATH')));
+        $blogBase = self::readDualEnv('GROWAIMASTER_BLOG_BASE_PATH', 'GROWWITHAI_BLOG_BASE_PATH') ?: '/blog';
+        $dsn = (string) ($options['dsn'] ?? (self::readDualEnv('GROWAIMASTER_DATABASE_URL', 'GROWWITHAI_DATABASE_URL') ?: self::readEnv('DB_DSN')));
+        $dbPath = (string) ($options['dbPath'] ?? (
+            self::readDualEnv('GROWAIMASTER_SQLITE_PATH', 'GROWWITHAI_SQLITE_PATH')
+            ?: self::readEnv('GWA_SQLITE_PATH')
+        ));
         if ($dbPath === '' && $dsn === '') {
             $base = !empty($_SERVER['SCRIPT_FILENAME']) && is_string($_SERVER['SCRIPT_FILENAME'])
                 ? dirname($_SERVER['SCRIPT_FILENAME'])
                 : (getcwd() ?: sys_get_temp_dir());
-            $dbPath = rtrim($base, DIRECTORY_SEPARATOR) . '/.data/growwithai/connector.sqlite';
+            $primaryDir = rtrim($base, DIRECTORY_SEPARATOR) . '/.data/growaimaster';
+            $legacyDir = rtrim($base, DIRECTORY_SEPARATOR) . '/.data/growwithai';
+            $dataDir = (!is_dir($primaryDir) && is_file($legacyDir . '/connector.sqlite')) ? $legacyDir : $primaryDir;
+            $dbPath = $dataDir . '/connector.sqlite';
         }
-        $mediaDir = (string) ($options['mediaDir'] ?? self::readEnv('GROWWITHAI_MEDIA_DIR'));
+        $mediaDir = (string) ($options['mediaDir'] ?? self::readDualEnv('GROWAIMASTER_MEDIA_DIR', 'GROWWITHAI_MEDIA_DIR'));
         if ($mediaDir === '') {
-            $mediaBase = $dbPath !== '' && $dbPath !== ':memory:' ? dirname($dbPath) : (getcwd() ?: sys_get_temp_dir()) . '/.data/growwithai';
+            $mediaBase = $dbPath !== '' && $dbPath !== ':memory:' ? dirname($dbPath) : (getcwd() ?: sys_get_temp_dir()) . '/.data/growaimaster';
             $mediaDir = rtrim($mediaBase, DIRECTORY_SEPARATOR) . '/media';
         }
-        $mediaPrefix = (string) ($options['mediaPublicPrefix'] ?? (self::readEnv('GROWWITHAI_MEDIA_PUBLIC_PREFIX') ?: '/api/growwithai/v1/media'));
+        $mediaPrefix = (string) ($options['mediaPublicPrefix'] ?? (self::readDualEnv('GROWAIMASTER_MEDIA_PUBLIC_PREFIX', 'GROWWITHAI_MEDIA_PUBLIC_PREFIX') ?: '/api/growaimaster/v1/media'));
 
         if ($dsn === '' && $dbPath !== '' && $dbPath !== ':memory:') {
             $dir = dirname($dbPath);
@@ -138,8 +144,8 @@ final class GrowWithAiConnector
             if ($dsn !== '') {
                 $pdo = new \PDO(
                     $dsn,
-                    self::readEnv('GROWWITHAI_DB_USER') ?: null,
-                    self::readEnv('GROWWITHAI_DB_PASS') ?: null
+                    self::readDualEnv('GROWAIMASTER_DB_USER', 'GROWWITHAI_DB_USER') ?: null,
+                    self::readDualEnv('GROWAIMASTER_DB_PASS', 'GROWWITHAI_DB_PASS') ?: null
                 );
             } else {
                 $cacheKey = realpath(dirname($dbPath)) . '/' . basename($dbPath) . "|{$resolvedSiteUrl}|{$blogBase}|{$mediaDir}|{$mediaPrefix}";
@@ -157,7 +163,7 @@ final class GrowWithAiConnector
     }
 
     /**
-     * Dispatch the current PHP HTTP request using `GROWWITHAI_*` env vars and zero-config SQLite/PDO store.
+     * Dispatch the current PHP HTTP request using `GROWAIMASTER_*` (or `GROWWITHAI_*`) env vars and zero-config SQLite/PDO store.
      *
      * @param array<string, mixed> $options
      * @return array{status:int, headers:array<string,string>, body:array<string,mixed>, rawBody?:string, isBinary?:bool}
@@ -167,7 +173,7 @@ final class GrowWithAiConnector
         self::loadDotEnv($options['envDir'] ?? null);
         $server = is_array($options['server'] ?? null) ? $options['server'] : $_SERVER;
         $method = strtoupper((string) ($options['method'] ?? ($server['REQUEST_METHOD'] ?? 'GET')));
-        $requestUri = (string) ($options['requestUri'] ?? ($server['REQUEST_URI'] ?? '/api/growwithai/v1/health'));
+        $requestUri = (string) ($options['requestUri'] ?? ($server['REQUEST_URI'] ?? '/api/growaimaster/v1/health'));
 
         $headers = is_array($options['headers'] ?? null) ? $options['headers'] : [];
         if ($headers === []) {
@@ -190,7 +196,7 @@ final class GrowWithAiConnector
         $isHttps = (!empty($server['HTTPS']) && $server['HTTPS'] !== 'off')
             || (strtolower((string) ($server['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https');
 
-        $envRequireHttps = self::readEnv('GWA_REQUIRE_HTTPS');
+        $envRequireHttps = self::readDualEnv('GROWAIMASTER_REQUIRE_HTTPS', 'GWA_REQUIRE_HTTPS');
         $appEnv = strtolower(self::readEnv('APP_ENV') ?: 'production');
         $requireHttps = array_key_exists('requireHttps', $options)
             ? (bool) $options['requireHttps']
@@ -213,7 +219,7 @@ final class GrowWithAiConnector
             'requireHttps' => $requireHttps,
             'isHttps' => $isHttps,
             'allowEphemeralNonceStore' => false,
-            'skipMediaFetchSsrfInTests' => (bool) ($options['skipMediaFetchSsrfInTests'] ?? (self::readEnv('GWA_ALLOW_LOCAL_MEDIA_FETCH') === 'true')),
+            'skipMediaFetchSsrfInTests' => (bool) ($options['skipMediaFetchSsrfInTests'] ?? (self::readDualEnv('GROWAIMASTER_ALLOW_LOCAL_MEDIA_FETCH', 'GWA_ALLOW_LOCAL_MEDIA_FETCH') === 'true')),
             'customMediaFetcher' => $options['customMediaFetcher'] ?? null,
             'mediaPublicServeDir' => $options['mediaPublicServeDir']
                 ?? (method_exists($store, 'getMediaOutputDir') ? $store->getMediaOutputDir() : null),
@@ -222,7 +228,7 @@ final class GrowWithAiConnector
     }
 
     /**
-     * One-line PHP endpoint handler: dispatches `/api/growwithai/v1/*` and emits headers + body.
+     * One-line PHP endpoint handler: dispatches `/api/growaimaster/v1/*` and `/api/growwithai/v1/*`.
      *
      * @param array<string, mixed> $options
      */
@@ -232,23 +238,13 @@ final class GrowWithAiConnector
         ConnectorRouter::emitResponse($res);
     }
 
-    /**
-     * Convenience helper for rendering a PHP blog index from the default connector store.
-     *
-     * @param array<string, mixed> $options
-     * @return array<int, array<string, mixed>>
-     */
+    /** @return array<int, array<string, mixed>> */
     public static function listPublishedArticles(?string $siteUrl = null, array $options = []): array
     {
         return self::getDefaultStore($siteUrl, $options)->listPublicArticles();
     }
 
-    /**
-     * Convenience helper for rendering a single PHP blog article by slug.
-     *
-     * @param array<string, mixed> $options
-     * @return array<string, mixed>|null
-     */
+    /** @return array<string, mixed>|null */
     public static function getPublishedArticleBySlug(string $slug, ?string $siteUrl = null, array $options = []): ?array
     {
         return self::getDefaultStore($siteUrl, $options)->getPublicArticleBySlug($slug);
@@ -272,7 +268,7 @@ final class GrowWithAiConnector
 
         return [
             'ok' => $siteId !== '' && $keyId !== '' && $secretConfigured,
-            'sdk' => 'growwithai/website-connector',
+            'sdk' => 'growaimaster/website-connector',
             'sdkVersion' => CanonicalSigner::SDK_VERSION,
             'protocolVersion' => CanonicalSigner::PROTOCOL_VERSION,
             'siteIdConfigured' => $siteId !== '',
@@ -296,5 +292,11 @@ final class GrowWithAiConnector
         }
         $v = getenv($key);
         return is_string($v) ? trim($v) : '';
+    }
+
+    private static function readDualEnv(string $primary, string $legacy): string
+    {
+        $val = self::readEnv($primary);
+        return $val !== '' ? $val : self::readEnv($legacy);
     }
 }

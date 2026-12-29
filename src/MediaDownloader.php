@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace GrowWithAI\WebsiteConnector;
+namespace GrowAImaster\WebsiteConnector;
 
-use GrowWithAI\WebsiteConnector\Exceptions\ConnectorHttpException;
+use GrowAImaster\WebsiteConnector\Exceptions\ConnectorHttpException;
 
 class MediaDownloader
 {
@@ -98,26 +98,52 @@ class MediaDownloader
             return ['bytes' => $bytes, 'mimeType' => $mime, 'extension' => $ext];
         }
 
-        if (!$skipSsrfInTests) {
-            self::assertSafePublicUrl($url);
+        $currentUrl = $url;
+        $bytes = '';
+        $status = 0;
+        for ($hop = 0; $hop <= 3; $hop++) {
+            if (!$skipSsrfInTests) {
+                self::assertSafePublicUrl($currentUrl);
+            }
+            $ch = curl_init($currentUrl);
+            if ($ch === false) {
+                throw new ConnectorHttpException('IMAGE_DOWNLOAD_FAILED', 'Unable to initialize cURL.', 502);
+            }
+            $redirectLocation = '';
+            curl_setopt_array($ch, [
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_FOLLOWLOCATION => false,
+                CURLOPT_TIMEOUT => 15,
+                CURLOPT_MAXFILESIZE => $maxBytes,
+                CURLOPT_HTTPHEADER => ['Accept: image/*'],
+                CURLOPT_HEADERFUNCTION => static function ($ch, string $headerLine) use (&$redirectLocation): int {
+                    if (stripos($headerLine, 'Location:') === 0) {
+                        $redirectLocation = trim(substr($headerLine, 9));
+                    }
+                    return strlen($headerLine);
+                },
+            ]);
+            $resBytes = curl_exec($ch);
+            $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            curl_close($ch);
+
+            if ($status >= 300 && $status < 400 && $redirectLocation !== '') {
+                if ($hop >= 3) {
+                    throw new ConnectorHttpException('IMAGE_DOWNLOAD_FAILED', 'Too many featured image redirects.', 502);
+                }
+                if (str_starts_with($redirectLocation, '/')) {
+                    $p = parse_url($currentUrl);
+                    $currentUrl = ($p['scheme'] ?? 'https') . '://' . ($p['host'] ?? '') . $redirectLocation;
+                } else {
+                    $currentUrl = $redirectLocation;
+                }
+                continue;
+            }
+            $bytes = is_string($resBytes) ? $resBytes : '';
+            break;
         }
 
-        $ch = curl_init($url);
-        if ($ch === false) {
-            throw new ConnectorHttpException('IMAGE_DOWNLOAD_FAILED', 'Unable to initialize cURL.', 502);
-        }
-        curl_setopt_array($ch, [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_FOLLOWLOCATION => false,
-            CURLOPT_TIMEOUT => 15,
-            CURLOPT_MAXFILESIZE => $maxBytes,
-            CURLOPT_HTTPHEADER => ['Accept: image/*'],
-        ]);
-        $bytes = curl_exec($ch);
-        $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
-
-        if (!is_string($bytes) || $status < 200 || $status >= 300 || strlen($bytes) > $maxBytes) {
+        if ($bytes === '' || $status < 200 || $status >= 300 || strlen($bytes) > $maxBytes) {
             throw new ConnectorHttpException('IMAGE_DOWNLOAD_FAILED', "Failed to download featured image (HTTP {$status}).", 502);
         }
 

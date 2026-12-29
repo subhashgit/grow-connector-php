@@ -2,22 +2,23 @@
 
 declare(strict_types=1);
 
-namespace GrowWithAI\WebsiteConnector;
+namespace GrowAImaster\WebsiteConnector;
 
-use GrowWithAI\WebsiteConnector\Contracts\NonceStoreInterface;
-use GrowWithAI\WebsiteConnector\Exceptions\ConnectorHttpException;
+use GrowAImaster\WebsiteConnector\Contracts\NonceStoreInterface;
+use GrowAImaster\WebsiteConnector\Exceptions\ConnectorHttpException;
 
 class CanonicalSigner
 {
     public const PROTOCOL_VERSION = '1.0';
     public const SCHEMA_VERSION = '2026-01';
-    public const SDK_VERSION = '1.1.0';
+    public const SDK_VERSION = '2.0.0';
     public const MAX_SKEW_SECONDS = 300;
     public const NONCE_TTL_SECONDS = 600;
     public const MAX_BODY_BYTES = 2097152; // 2 MB
 
     /**
-     * Load GrowWithAI connector credentials from environment variables or a provided map.
+     * Load GrowAImaster connector credentials from environment variables or a provided map.
+     * Supports GROWAIMASTER_* with backward-compatible fallback to GROWWITHAI_*.
      *
      * @param array<string, mixed>|null $env
      * @return array{
@@ -46,23 +47,30 @@ class CanonicalSigner
             return is_string($val) ? trim($val) : '';
         };
 
-        $revokedRaw = $get('GROWWITHAI_REVOKED_KEY_IDS');
+        $getDual = static function (string $primary, string $legacy) use ($get): string {
+            $v = $get($primary);
+            return $v !== '' ? $v : $get($legacy);
+        };
+
+        $revokedRaw = $getDual('GROWAIMASTER_REVOKED_KEY_IDS', 'GROWWITHAI_REVOKED_KEY_IDS');
         $revoked = $revokedRaw !== ''
             ? array_values(array_filter(array_map('trim', explode(',', $revokedRaw)), static fn(string $v): bool => $v !== ''))
             : [];
 
-        $secKeyId = $get('GROWWITHAI_SECONDARY_KEY_ID');
-        $secSecret = $get('GROWWITHAI_SECONDARY_SIGNING_SECRET');
-        $secExp = $get('GROWWITHAI_SECONDARY_EXPIRES_AT');
+        $secKeyId = $getDual('GROWAIMASTER_SECONDARY_KEY_ID', 'GROWWITHAI_SECONDARY_KEY_ID');
+        $secSecret = $getDual('GROWAIMASTER_SECONDARY_SIGNING_SECRET', 'GROWWITHAI_SECONDARY_SIGNING_SECRET');
+        $secExp = $getDual('GROWAIMASTER_SECONDARY_EXPIRES_AT', 'GROWWITHAI_SECONDARY_EXPIRES_AT');
+        $bearer = $getDual('GROWAIMASTER_API_KEY', 'GROWWITHAI_API_KEY');
 
         return [
-            'siteId' => $get('GROWWITHAI_SITE_ID'),
-            'keyId' => $get('GROWWITHAI_KEY_ID'),
-            'signingSecret' => $get('GROWWITHAI_SIGNING_SECRET'),
+            'siteId' => $getDual('GROWAIMASTER_SITE_ID', 'GROWWITHAI_SITE_ID'),
+            'keyId' => $getDual('GROWAIMASTER_KEY_ID', 'GROWWITHAI_KEY_ID'),
+            'signingSecret' => $getDual('GROWAIMASTER_SIGNING_SECRET', 'GROWWITHAI_SIGNING_SECRET'),
             'secondaryKeyId' => $secKeyId !== '' ? $secKeyId : null,
             'secondarySigningSecret' => $secSecret !== '' ? $secSecret : null,
             'secondaryExpiresAt' => $secExp !== '' ? $secExp : null,
             'revokedKeyIds' => $revoked,
+            'bearerToken' => $bearer !== '' ? $bearer : null,
         ];
     }
 
@@ -166,7 +174,7 @@ class CanonicalSigner
 
         $proto = strtolower($norm['x-forwarded-proto'] ?? ($isHttps ? 'https' : 'http'));
         if ($requireHttps && $proto !== 'https') {
-            throw new ConnectorHttpException('HTTPS_REQUIRED', 'GrowWithAI Connector requires HTTPS in production.', 403);
+            throw new ConnectorHttpException('HTTPS_REQUIRED', 'GrowAImaster Connector requires HTTPS in production.', 403);
         }
 
         $sigHeader = $norm['x-gwa-signature'] ?? '';
@@ -179,7 +187,7 @@ class CanonicalSigner
         if (!$hasHmacCreds && !$hasBearerCreds) {
             throw new ConnectorHttpException(
                 'CREDENTIALS_NOT_CONFIGURED',
-                'GrowWithAI connector credentials are not configured on the server (set GROWWITHAI_SITE_ID, GROWWITHAI_KEY_ID, GROWWITHAI_SIGNING_SECRET).',
+                'GrowAImaster connector credentials are not configured on the server (set GROWAIMASTER_SITE_ID, GROWAIMASTER_KEY_ID, GROWAIMASTER_SIGNING_SECRET, or legacy GROWWITHAI_* variables).',
                 503
             );
         }

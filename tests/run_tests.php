@@ -6,10 +6,13 @@ require_once __DIR__ . '/../vendor/autoload.php';
 
 use GrowWithAI\WebsiteConnector\Adapters\LaravelEloquentAdapter;
 use GrowWithAI\WebsiteConnector\Adapters\PdoConnectorStore;
+use GrowWithAI\WebsiteConnector\Adapters\PdoNativeBlogAdapter;
 use GrowWithAI\WebsiteConnector\CanonicalSigner;
 use GrowWithAI\WebsiteConnector\ConnectorRouter;
 use GrowWithAI\WebsiteConnector\GrowWithAiConnector;
 use GrowWithAI\WebsiteConnector\MediaDownloader;
+use GrowWithAI\WebsiteConnector\Symfony\GrowWithAiConnectorBundle;
+use GrowWithAI\WebsiteConnector\Symfony\GrowWithAiSymfonyController;
 
 $monorepoVectorsPath = __DIR__ . '/../../website-connector-protocol/vectors/protocol-v1-vectors.json';
 $vectorsPath = is_file($monorepoVectorsPath)
@@ -40,7 +43,7 @@ $creds = [
 
 $fixedNow = (int) $vectors['fixedNowTimestamp'];
 
-assertTrue(CanonicalSigner::SDK_VERSION === '1.1.0', 'PHP SDK_VERSION must be 1.1.0');
+assertTrue(CanonicalSigner::SDK_VERSION === '2.0.0', 'PHP SDK_VERSION must be 2.0.0');
 assertTrue(CanonicalSigner::PROTOCOL_VERSION === '1.0', 'PHP PROTOCOL_VERSION must be 1.0');
 
 // 0. Unconfigured credentials must fail cleanly with HTTP 503 CREDENTIALS_NOT_CONFIGURED
@@ -324,6 +327,110 @@ assertTrue($eloquentOkRes['status'] === 200 && ($eloquentOkRes['body']['deleted'
 
 $doc = GrowWithAiConnector::doctor($envMap);
 assertTrue($doc['ok'] === true && !str_contains(json_encode($doc), $creds['signingSecret']), 'Doctor must succeed and never leak signing secret');
+
+// Native PDO blog schema discovery, non-standard fields, FK relationships & required field guard
+$nativePdo = new PDO('sqlite::memory:');
+$nativePdo->exec("
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE authors (id INTEGER PRIMARY KEY AUTOINCREMENT, full_name TEXT NOT NULL, email TEXT NOT NULL UNIQUE);
+    CREATE TABLE categories (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE);
+    CREATE TABLE tags (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE);
+    CREATE TABLE journal_posts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        headline TEXT NOT NULL,
+        url_slug TEXT NOT NULL UNIQUE,
+        body_html TEXT NOT NULL,
+        summary TEXT,
+        is_published INTEGER NOT NULL DEFAULT 0,
+        required_channel_code TEXT NOT NULL,
+        author_id INTEGER REFERENCES authors(id),
+        category_id INTEGER REFERENCES categories(id)
+    );
+    CREATE TABLE post_tags (
+        post_id INTEGER NOT NULL REFERENCES journal_posts(id) ON DELETE CASCADE,
+        tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+        PRIMARY KEY (post_id, tag_id)
+    );
+");
+$nativeAdapter = new PdoNativeBlogAdapter($nativePdo, 'https://php-native.example.com', '/journal');
+$schemaRes = ConnectorRouter::dispatch(
+    'GET',
+    '/api/growwithai/v1/schema',
+    CanonicalSigner::signRequest('GET', '/api/growwithai/v1/schema', $creds['siteId'], $creds['keyId'], $creds['signingSecret'], '', '', $fixedNow, 'nonce_php_schema_1'),
+    '',
+    ['credentials' => $creds, 'adapter' => $nativeAdapter, 'nonceStore' => $nativeAdapter, 'requireHttps' => false, 'nowSec' => $fixedNow]
+);
+assertTrue($schemaRes['status'] === 200 && ($schemaRes['body']['recommendedModel'] ?? null) === 'journal_posts', 'PDO native schema discovery must recommend journal_posts');
+
+$badValRaw = json_encode(['targetModel' => 'journal_posts', 'mapping' => $schemaRes['body']['suggestedMapping']['fields']], JSON_THROW_ON_ERROR);
+$badValRes = ConnectorRouter::dispatch(
+    'POST',
+    '/api/growwithai/v1/mapping/validate',
+    CanonicalSigner::signRequest('POST', '/api/growwithai/v1/mapping/validate', $creds['siteId'], $creds['keyId'], $creds['signingSecret'], $badValRaw, '', $fixedNow, 'nonce_php_val_bad_1'),
+    $badValRaw,
+    ['credentials' => $creds, 'adapter' => $nativeAdapter, 'nonceStore' => $nativeAdapter, 'requireHttps' => false, 'nowSec' => $fixedNow]
+);
+assertTrue($badValRes['status'] === 422 && in_array('required_channel_code', $badValRes['body']['requiredMissing'] ?? [], true), 'Validation must block missing required_channel_code');
+
+$fullMap = $schemaRes['body']['suggestedMapping'];
+$fullMap['defaultValues'] = ['required_channel_code' => 'NEWSROOM-01'];
+$fullMap['relationshipMapping'] = [
+    'author' => ['strategy' => 'lookup_or_create', 'targetTable' => 'authors', 'foreignKeyField' => 'author_id', 'matchField' => 'email', 'defaultAuthorName' => 'Elena Patel', 'defaultAuthorEmail' => 'elena@example.com'],
+    'category' => ['strategy' => 'lookup_or_create', 'targetTable' => 'categories', 'foreignKeyField' => 'category_id', 'matchField' => 'slug', 'defaultCategoryName' => 'Architecture'],
+    'tags' => ['strategy' => 'many_to_many', 'joinTable' => 'post_tags', 'targetTable' => 'tags', 'localKey' => 'post_id', 'foreignKey' => 'tag_id'],
+];
+$natPubRaw = json_encode([
+    'externalArticleId' => 'php-nat-001',
+    'title' => 'PHP Native Database Article',
+    'slug' => 'php-native-database-article',
+    'contentHtml' => '<h2>PHP Native</h2><p>Clean DB record</p><script>xss()</script>',
+    'status' => 'published',
+    'tags' => ['PHP', 'Laravel', 'Symfony'],
+    'nativeMapping' => $fullMap,
+], JSON_THROW_ON_ERROR);
+$natPubRes = ConnectorRouter::dispatch(
+    'POST',
+    '/api/growwithai/v1/articles',
+    CanonicalSigner::signRequest('POST', '/api/growwithai/v1/articles', $creds['siteId'], $creds['keyId'], $creds['signingSecret'], $natPubRaw, 'idem-php-nat-1', $fixedNow, 'nonce_php_nat_1'),
+    $natPubRaw,
+    ['credentials' => $creds, 'adapter' => $nativeAdapter, 'nonceStore' => $nativeAdapter, 'requireHttps' => false, 'nowSec' => $fixedNow]
+);
+assertTrue($natPubRes['status'] === 201 && ($natPubRes['body']['status'] ?? '') === 'published', 'PDO native publish failed');
+$natRow = $nativePdo->query("SELECT headline, body_html, is_published, required_channel_code, author_id, category_id FROM journal_posts")->fetch(PDO::FETCH_ASSOC);
+assertTrue(is_array($natRow) && $natRow['headline'] === 'PHP Native Database Article' && !str_contains($natRow['body_html'], '<script>') && (int) $natRow['is_published'] === 1 && $natRow['required_channel_code'] === 'NEWSROOM-01', 'Native DB table row verification failed');
+assertTrue((int) $nativePdo->query('SELECT count(*) FROM post_tags')->fetchColumn() === 3, 'M2M tags must persist cleanly');
+
+// Verify canonical GrowAImaster namespace identity alongside legacy GrowWithAI autoload compatibility
+assertTrue(class_exists(\GrowAImaster\WebsiteConnector\GrowAImasterConnector::class), 'GrowAImasterConnector must exist');
+assertTrue(
+    (new ReflectionClass(GrowWithAiConnector::class))->getName() === \GrowAImaster\WebsiteConnector\GrowAImasterConnector::class,
+    'Legacy GrowWithAiConnector alias must resolve to GrowAImasterConnector'
+);
+assertTrue(GrowWithAiConnector::doctor(['GROWWITHAI_SITE_ID' => 's1', 'GROWWITHAI_KEY_ID' => 'k1', 'GROWWITHAI_SIGNING_SECRET' => 'sec1'])['ok'] === true, 'Legacy static call failed');
+assertTrue(str_contains(\GrowAImaster\WebsiteConnector\Symfony\GrowAImasterConnectorBundle::getRoutePattern(), '/api/growaimaster/v1/'), 'Canonical Symfony route mismatch');
+assertTrue(in_array('/api/growwithai/v1/{subpath}', \GrowAImaster\WebsiteConnector\Symfony\GrowAImasterConnectorBundle::getSupportedRoutePatterns(), true), 'Legacy Symfony compat route must remain registered');
+$symCtrl = new GrowWithAiSymfonyController($nativeAdapter, $nativeAdapter);
+assertTrue($symCtrl instanceof \GrowAImaster\WebsiteConnector\Symfony\GrowAImasterSymfonyController, 'Legacy Symfony controller alias must instantiate canonical class');
+
+// Verify new /api/growaimaster/v1/* endpoint + GROWAIMASTER_* env credentials cleanly alongside legacy /api/growwithai/v1/*
+$newEnv = [
+    'GROWAIMASTER_SITE_ID' => $creds['siteId'],
+    'GROWAIMASTER_KEY_ID' => $creds['keyId'],
+    'GROWAIMASTER_SIGNING_SECRET' => $creds['signingSecret'],
+];
+$newDoc = \GrowAImaster\WebsiteConnector\GrowAImasterConnector::doctor($newEnv);
+assertTrue($newDoc['ok'] === true && $newDoc['sdk'] === 'growaimaster/website-connector', 'Doctor report failed for GROWAIMASTER_*');
+$newHealth = ConnectorRouter::dispatch(
+    'GET',
+    '/api/growaimaster/v1/health',
+    CanonicalSigner::signRequest('GET', '/api/growaimaster/v1/health', $creds['siteId'], $creds['keyId'], $creds['signingSecret'], '', '', $fixedNow, 'nonce_php_master_h1'),
+    '',
+    ['credentials' => CanonicalSigner::credentialsFromEnv($newEnv), 'adapter' => $nativeAdapter, 'nonceStore' => $nativeAdapter, 'requireHttps' => false, 'nowSec' => $fixedNow]
+);
+assertTrue(
+    $newHealth['status'] === 200 && ($newHealth['body']['connector'] ?? '') === 'growaimaster-website-connector',
+    'New /api/growaimaster/v1/health check failed'
+);
 
 array_map('unlink', glob($v11Media . '/*') ?: []);
 @rmdir($v11Media);

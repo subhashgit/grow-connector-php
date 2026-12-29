@@ -1,79 +1,84 @@
-# `growwithai/website-connector` (PHP & Laravel SDK)
+# `growaimaster/website-connector` (PHP, Laravel & Symfony SDK)
 
-Official Composer package implementing **GrowWithAI Website Publishing Protocol v1** (`/api/growwithai/v1`).
+Official Composer package for **PHP, Laravel, and Symfony** implementing **GrowAImaster Website Publishing Protocol v1** with **Native Database Schema Discovery** (`/api/growaimaster/v1`).
+
+- **GitHub Repository:** https://github.com/subhashgit/grow-connector-php *(renamed from `growwithai-website-connector-php`)*
+- **Packagist:** https://packagist.org/packages/growaimaster/website-connector
+- **Platform:** https://growaimaster.com
+
+> **Migrating from `growwithai/website-connector` (`growwithai-website-connector-php`)?** Legacy `\GrowWithAI\WebsiteConnector\*` namespaces, `GROWWITHAI_*` environment variables, `.data/growwithai/connector.sqlite`, `X-GWA-*` / `X-GrowWithAI-*` headers, and `/api/growwithai/v1/*` routes remain **100% compatible** via built-in autoload aliases and fallbacks.
 
 ## Installation
 
 ```bash
-composer require growwithai/website-connector
+composer require growaimaster/website-connector
 ```
 
-Configure these environment variables (generated for you in **GrowWithAI -> Connected Accounts -> Custom Website -> Step 1**):
+Configure these environment variables (generated for you in **GrowAImaster -> Connected Accounts -> Custom Website -> Credentials**):
 
 ```env
-GROWWITHAI_SITE_ID=your_site_id
-GROWWITHAI_KEY_ID=your_key_id
-GROWWITHAI_SIGNING_SECRET=your_signing_secret
-SITE_URL=https://yourdomain.com
+GROWAIMASTER_SITE_ID=your_site_id
+GROWAIMASTER_KEY_ID=your_key_id
+GROWAIMASTER_SIGNING_SECRET=your_signing_secret
 ```
 
----
+*(Existing `GROWWITHAI_*` environment variables continue to work automatically.)*
 
-## 1. Laravel (Auto-Discovered Zero-Boilerplate Setup)
+## Option A — Laravel Auto-Discovery (Zero Boilerplate Route Setup)
 
-`GrowWithAiConnectorServiceProvider` is auto-discovered via Composer.
+1. Install with Composer & run connector database migrations (`gwa_nonces` & `gwa_idempotency` only):
+   ```bash
+   composer require growaimaster/website-connector
+   php artisan migrate
+   ```
+2. Add your `GROWAIMASTER_*` (or `GROWWITHAI_*`) and `APP_URL` variables to Laravel's `.env`.
 
-1. Run the connector migration (creates only `gwa_nonces` and `gwa_idempotency` unless you want `PdoConnectorStore` to manage articles too):
+All Protocol v1 endpoints are automatically mounted under `/api/growaimaster/v1/*` (and legacy `/api/growwithai/v1/*`):
+- `GET /api/growaimaster/v1/health`
+- `GET /api/growaimaster/v1/capabilities`
+- `GET /api/growaimaster/v1/schema` & `/models`
+- `POST /api/growaimaster/v1/mapping/validate` & `/mapping/preview`
+- `POST /api/growaimaster/v1/articles`
+- `POST /api/growaimaster/v1/test-draft`
+- `GET|PATCH|PUT|DELETE /api/growaimaster/v1/articles/{externalArticleId}`
+- `GET /api/growaimaster/v1/media/{filename}`
 
+Optional config publish:
 ```bash
-php artisan migrate
+php artisan vendor:publish --tag=growaimaster-connector-config
 ```
 
-2. Add the four `GROWWITHAI_*` / `APP_URL` variables to Laravel's `.env`.
+## Option B — Generic Custom PHP (1-Line Router + Automatic SQLite / PDO Store)
 
-All Protocol v1 endpoints are automatically mounted under `/api/growwithai/v1/*`:
-- `GET /api/growwithai/v1/health`
-- `GET /api/growwithai/v1/capabilities`
-- `POST /api/growwithai/v1/articles`
-- `POST /api/growwithai/v1/test-draft`
-- `GET|PATCH|PUT|DELETE /api/growwithai/v1/articles/{externalArticleId}`
-- `GET /api/growwithai/v1/media/{filename}`
-
-Optionally publish config if customizing Eloquent storage:
-
-```bash
-php artisan vendor:publish --tag=growwithai-connector-config
-```
-
----
-
-## 2. Custom PHP Application (2-Line Endpoint Handler)
-
-Route `/api/growwithai/v1/*` requests to a PHP entrypoint using `GrowWithAiConnector::handleFromEnv()`:
+Route `/api/growaimaster/v1/*` requests to a PHP entrypoint using `GrowAImasterConnector::handleFromEnv()`:
 
 ```php
 <?php
-require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/vendor/autoload.php';
 
-\GrowWithAI\WebsiteConnector\GrowWithAiConnector::handleFromEnv();
+\GrowAImaster\WebsiteConnector\GrowAImasterConnector::handleFromEnv();
 ```
 
-Render published articles on your site using:
-
+Render published articles anywhere on your PHP site:
 ```php
-$posts = \GrowWithAI\WebsiteConnector\GrowWithAiConnector::listPublishedArticles();
-$post  = \GrowWithAI\WebsiteConnector\GrowWithAiConnector::getPublishedArticleBySlug($slug);
+$posts = \GrowAImaster\WebsiteConnector\GrowAImasterConnector::listPublishedArticles();
+$post  = \GrowAImaster\WebsiteConnector\GrowAImasterConnector::getPublishedArticleBySlug($slug);
 ```
 
-Run secret-safe diagnostics:
-
-```php
-php -r 'require "vendor/autoload.php"; echo json_encode(\GrowWithAI\WebsiteConnector\GrowWithAiConnector::doctor(), JSON_PRETTY_PRINT) . "\n";'
+Run secret-free CLI diagnostics:
+```bash
+php -r 'require "vendor/autoload.php"; echo json_encode(\GrowAImaster\WebsiteConnector\GrowAImasterConnector::doctor(), JSON_PRETTY_PRINT) . "\n";'
 ```
 
-## Security Model
+## Option C — Symfony (`GrowAImasterConnectorBundle`)
 
-- Missing server credentials return `HTTP 503 CREDENTIALS_NOT_CONFIGURED` cleanly without crashing.
-- HMAC-SHA256 canonical signing (`v1=<hex>`) with 300s timestamp window and persistent PDO nonce replay protection (`409`).
-- Idempotency caching across SQLite, MySQL (`INSERT IGNORE`), and PostgreSQL (`ON CONFLICT DO NOTHING`).
-- XSS/script sanitization, SSRF image URL checks, and safe raster image serving (`X-Content-Type-Options: nosniff`).
+Register `\GrowAImaster\WebsiteConnector\Symfony\GrowAImasterSymfonyController` on routes `/api/growaimaster/v1/{subpath}` (plus legacy `/api/growwithai/v1/{subpath}`), backed by `PdoNativeBlogAdapter` or `PdoConnectorStore`.
+
+## Upgrading from `growwithai/website-connector`
+
+```bash
+composer remove growwithai/website-connector
+composer require growaimaster/website-connector
+```
+
+Existing `\GrowWithAI\WebsiteConnector\*` imports keep working via `src/compat.php` autoload aliases until you switch your code to `\GrowAImaster\WebsiteConnector\*`.

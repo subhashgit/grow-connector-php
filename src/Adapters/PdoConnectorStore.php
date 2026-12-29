@@ -2,12 +2,12 @@
 
 declare(strict_types=1);
 
-namespace GrowWithAI\WebsiteConnector\Adapters;
+namespace GrowAImaster\WebsiteConnector\Adapters;
 
-use GrowWithAI\WebsiteConnector\Contracts\DatabaseAdapterInterface;
-use GrowWithAI\WebsiteConnector\Contracts\IdempotencyStoreInterface;
-use GrowWithAI\WebsiteConnector\Contracts\NonceStoreInterface;
-use GrowWithAI\WebsiteConnector\HtmlSanitizer;
+use GrowAImaster\WebsiteConnector\Contracts\DatabaseAdapterInterface;
+use GrowAImaster\WebsiteConnector\Contracts\IdempotencyStoreInterface;
+use GrowAImaster\WebsiteConnector\Contracts\NonceStoreInterface;
+use GrowAImaster\WebsiteConnector\HtmlSanitizer;
 
 class PdoConnectorStore implements DatabaseAdapterInterface, NonceStoreInterface, IdempotencyStoreInterface
 {

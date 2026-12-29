@@ -2,17 +2,17 @@
 
 declare(strict_types=1);
 
-namespace GrowWithAI\WebsiteConnector\Laravel;
+namespace GrowAImaster\WebsiteConnector\Laravel;
 
 use Closure;
-use GrowWithAI\WebsiteConnector\Adapters\PdoConnectorStore;
-use GrowWithAI\WebsiteConnector\CanonicalSigner;
-use GrowWithAI\WebsiteConnector\Exceptions\ConnectorHttpException;
+use GrowAImaster\WebsiteConnector\CanonicalSigner;
+use GrowAImaster\WebsiteConnector\Contracts\NonceStoreInterface;
+use GrowAImaster\WebsiteConnector\Exceptions\ConnectorHttpException;
 use Illuminate\Http\Request;
 
-class GrowWithAiConnectorMiddleware
+class GrowAImasterConnectorMiddleware
 {
-    public function __construct(private PdoConnectorStore $store)
+    public function __construct(private NonceStoreInterface $nonceStore)
     {
     }
 
@@ -21,7 +21,7 @@ class GrowWithAiConnectorMiddleware
         $pathInfo = '/' . ltrim((string) $request->getPathInfo(), '/');
         if (
             $request->isMethod('GET')
-            && preg_match('#/api/growwithai/v1/media/[A-Za-z0-9][A-Za-z0-9._-]{0,140}\.(png|jpe?g|webp)$#i', $pathInfo)
+            && preg_match('#/api/(?:growaimaster|growwithai)/v1/media/[A-Za-z0-9][A-Za-z0-9._-]{0,140}\.(png|jpe?g|webp)$#i', $pathInfo)
         ) {
             return $next($request);
         }
@@ -31,6 +31,9 @@ class GrowWithAiConnectorMiddleware
             $headers[$key] = $vals[0] ?? '';
         }
 
+        $cfg = static fn(string $key, mixed $default = null): mixed =>
+            config("growaimaster-connector.{$key}") ?: config("growwithai-connector.{$key}", $default);
+
         try {
             $auth = CanonicalSigner::verifyRequest(
                 $request->method(),
@@ -38,17 +41,18 @@ class GrowWithAiConnectorMiddleware
                 $headers,
                 (string) $request->getContent(),
                 [
-                    'siteId' => (string) config('growwithai-connector.site_id'),
-                    'keyId' => (string) config('growwithai-connector.key_id'),
-                    'signingSecret' => (string) config('growwithai-connector.signing_secret'),
-                    'secondaryKeyId' => config('growwithai-connector.secondary_key_id'),
-                    'secondarySigningSecret' => config('growwithai-connector.secondary_signing_secret'),
-                    'secondaryExpiresAt' => config('growwithai-connector.secondary_expires_at'),
+                    'siteId' => (string) $cfg('site_id', ''),
+                    'keyId' => (string) $cfg('key_id', ''),
+                    'signingSecret' => (string) $cfg('signing_secret', ''),
+                    'secondaryKeyId' => $cfg('secondary_key_id'),
+                    'secondarySigningSecret' => $cfg('secondary_signing_secret'),
+                    'secondaryExpiresAt' => $cfg('secondary_expires_at'),
                 ],
-                $this->store,
-                (bool) config('growwithai-connector.require_https', true),
+                $this->nonceStore,
+                (bool) $cfg('require_https', true),
                 $request->isSecure()
             );
+            $request->attributes->set('growaimaster_auth', $auth);
             $request->attributes->set('growwithai_auth', $auth);
             return $next($request);
         } catch (ConnectorHttpException $e) {
@@ -60,7 +64,7 @@ class GrowWithAiConnectorMiddleware
                 return response()->json([
                     'ok' => false,
                     'status' => 'unconfigured',
-                    'connector' => 'growwithai-website-connector',
+                    'connector' => 'growaimaster-website-connector',
                     'connectorVersion' => CanonicalSigner::SDK_VERSION,
                     'protocolVersion' => CanonicalSigner::PROTOCOL_VERSION,
                     'authenticationReady' => false,
