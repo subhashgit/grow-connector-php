@@ -12,8 +12,26 @@ use GrowWithAI\WebsiteConnector\Exceptions\ConnectorHttpException;
 class ConnectorRouter
 {
     /**
+     * Emit an HTTP response returned by `dispatch()`.
+     *
+     * @param array{status:int, headers:array<string,string>, body:array<string,mixed>, rawBody?:string, isBinary?:bool} $res
+     */
+    public static function emitResponse(array $res): void
+    {
+        http_response_code($res['status']);
+        foreach ($res['headers'] as $k => $v) {
+            header("{$k}: {$v}");
+        }
+        if (!empty($res['isBinary']) && isset($res['rawBody'])) {
+            echo $res['rawBody'];
+            return;
+        }
+        echo json_encode($res['body'], JSON_UNESCAPED_SLASHES);
+    }
+
+    /**
      * @param array<string, mixed> $config
-     * @return array{status:int, headers:array<string,string>, body:array<string,mixed>}
+     * @return array{status:int, headers:array<string,string>, body:array<string,mixed>, rawBody?:string, isBinary?:bool}
      */
     public static function dispatch(
         string $method,
@@ -36,33 +54,97 @@ class ConnectorRouter
         /** @var IdempotencyStoreInterface|null $idempStore */
         $idempStore = $config['idempotencyStore'] ?? ($adapter instanceof IdempotencyStoreInterface ? $adapter : null);
 
-        try {
-            $auth = CanonicalSigner::verifyRequest(
-                $normMethod,
-                $path,
-                $headers,
-                $rawBody,
-                $config['credentials'],
-                $nonceStore,
-                (bool) ($config['requireHttps'] ?? true),
-                (bool) ($config['isHttps'] ?? true),
-                (bool) ($config['allowEphemeralNonceStore'] ?? false),
-                isset($config['nowSec']) ? (int) $config['nowSec'] : null
-            );
-        } catch (ConnectorHttpException $e) {
-            return [
-                'status' => $e->statusCode,
-                'headers' => $baseHeaders,
-                'body' => ['ok' => false, 'error' => ['code' => $e->errorCode, 'message' => $e->getMessage()]],
-            ];
-        }
-
         $pathOnly = explode('?', $path, 2)[0];
         $normalized = $pathOnly !== '/' ? rtrim($pathOnly, '/') : '/';
         $pos = strpos($normalized, '/api/growwithai/v1');
         $subRoute = $pos !== false ? substr($normalized, $pos + strlen('/api/growwithai/v1')) : $normalized;
         if ($subRoute === '') {
             $subRoute = '/';
+        }
+
+        $mediaServeDir = $config['mediaPublicServeDir']
+            ?? (method_exists($adapter, 'getMediaOutputDir') ? $adapter->getMediaOutputDir() : null);
+
+        if (
+            $normMethod === 'GET'
+            && is_string($mediaServeDir)
+            && $mediaServeDir !== ''
+            && preg_match('#^/media/([A-Za-z0-9][A-Za-z0-9._-]{0,140}\.(png|jpe?g|webp))$#i', $subRoute, $mediaMatch)
+        ) {
+            $baseReal = realpath($mediaServeDir);
+            $safeName = basename($mediaMatch[1]);
+            $candidate = $baseReal !== false ? realpath($baseReal . DIRECTORY_SEPARATOR . $safeName) : false;
+            if (
+                $baseReal !== false
+                && $candidate !== false
+                && str_starts_with($candidate, $baseReal . DIRECTORY_SEPARATOR)
+                && is_file($candidate)
+            ) {
+                $ext = strtolower($mediaMatch[2]);
+                $mime = match ($ext) {
+                    'png' => 'image/png',
+                    'webp' => 'image/webp',
+                    default => 'image/jpeg',
+                };
+                $bytes = (string) file_get_contents($candidate);
+                return [
+                    'status' => 200,
+                    'headers' => [
+                        'Content-Type' => $mime,
+                        'Content-Length' => (string) strlen($bytes),
+                        'Cache-Control' => 'public, max-age=31536000, immutable',
+                        'X-Content-Type-Options' => 'nosniff',
+                        'X-GWA-Protocol-Version' => CanonicalSigner::PROTOCOL_VERSION,
+                        'X-GWA-SDK-Version' => CanonicalSigner::SDK_VERSION,
+                    ],
+                    'body' => ['ok' => true, 'binary' => true],
+                    'rawBody' => $bytes,
+                    'isBinary' => true,
+                ];
+            }
+            return [
+                'status' => 404,
+                'headers' => $baseHeaders,
+                'body' => ['ok' => false, 'error' => ['code' => 'MEDIA_NOT_FOUND', 'message' => 'Featured image file not found.']],
+            ];
+        }
+
+        try {
+            $auth = is_array($config['preverifiedAuth'] ?? null)
+                ? $config['preverifiedAuth']
+                : CanonicalSigner::verifyRequest(
+                    $normMethod,
+                    $path,
+                    $headers,
+                    $rawBody,
+                    $config['credentials'],
+                    $nonceStore,
+                    (bool) ($config['requireHttps'] ?? true),
+                    (bool) ($config['isHttps'] ?? true),
+                    (bool) ($config['allowEphemeralNonceStore'] ?? false),
+                    isset($config['nowSec']) ? (int) $config['nowSec'] : null
+                );
+        } catch (ConnectorHttpException $e) {
+            if ($e->errorCode === 'CREDENTIALS_NOT_CONFIGURED') {
+                return [
+                    'status' => 503,
+                    'headers' => $baseHeaders,
+                    'body' => [
+                        'ok' => false,
+                        'status' => 'unconfigured',
+                        'connector' => 'growwithai-website-connector',
+                        'connectorVersion' => CanonicalSigner::SDK_VERSION,
+                        'protocolVersion' => CanonicalSigner::PROTOCOL_VERSION,
+                        'authenticationReady' => false,
+                        'error' => ['code' => $e->errorCode, 'message' => $e->getMessage()],
+                    ],
+                ];
+            }
+            return [
+                'status' => $e->statusCode,
+                'headers' => $baseHeaders,
+                'body' => ['ok' => false, 'error' => ['code' => $e->errorCode, 'message' => $e->getMessage()]],
+            ];
         }
 
         if ($normMethod === 'GET' && ($subRoute === '/health' || $subRoute === '/')) {
@@ -216,7 +298,7 @@ class ConnectorRouter
                 ];
             }
 
-            if ($normMethod === 'PATCH') {
+            if (in_array($normMethod, ['PATCH', 'PUT'], true)) {
                 $patch = json_decode($rawBody !== '' ? $rawBody : '{}', true);
                 if (!is_array($patch) || count($patch) === 0) {
                     return ['status' => 400, 'headers' => $baseHeaders, 'body' => ['ok' => false, 'error' => ['code' => 'VALIDATION_ERROR', 'message' => 'Patch body required.']]];
@@ -263,6 +345,35 @@ class ConnectorRouter
                         'unsupportedFields' => [],
                         'updatedAt' => $updated['updatedAt'],
                         'deduplicated' => false,
+                    ],
+                ];
+            }
+
+            if ($normMethod === 'DELETE') {
+                $canDelete = method_exists($adapter, 'deleteArticle')
+                    && (!method_exists($adapter, 'supportsDelete') || $adapter->supportsDelete());
+                if (!$canDelete) {
+                    return [
+                        'status' => 501,
+                        'headers' => $baseHeaders,
+                        'body' => ['ok' => false, 'error' => ['code' => 'NOT_SUPPORTED', 'message' => 'Article deletion is not implemented by this database adapter.']],
+                    ];
+                }
+                $deleted = (bool) $adapter->deleteArticle($extId);
+                if (!$deleted) {
+                    return [
+                        'status' => 404,
+                        'headers' => $baseHeaders,
+                        'body' => ['ok' => false, 'error' => ['code' => 'ARTICLE_NOT_FOUND', 'message' => 'Article not found.']],
+                    ];
+                }
+                return [
+                    'status' => 200,
+                    'headers' => $baseHeaders,
+                    'body' => [
+                        'ok' => true,
+                        'externalArticleId' => $extId,
+                        'deleted' => true,
                     ],
                 ];
             }

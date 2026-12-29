@@ -23,12 +23,15 @@ class LaravelEloquentAdapter implements DatabaseAdapterInterface, NonceStoreInte
     private $updateArticle;
     /** @var callable(array<string, mixed>):array{url:string}|null */
     private $storeImage;
+    /** @var callable(string):bool|null */
+    private $deleteArticle;
 
     /**
      * @param callable(string):?array<string, mixed> $findArticle
      * @param callable(array<string, mixed>):array<string, mixed> $createArticle
      * @param callable(string, array<string, mixed>):?array<string, mixed> $updateArticle
      * @param callable(array<string, mixed>):array{url:string}|null $storeImage
+     * @param callable(string):bool|null $deleteArticle
      */
     public function __construct(
         \PDO $pdo,
@@ -36,13 +39,32 @@ class LaravelEloquentAdapter implements DatabaseAdapterInterface, NonceStoreInte
         callable $findArticle,
         callable $createArticle,
         callable $updateArticle,
-        ?callable $storeImage = null
+        ?callable $storeImage = null,
+        ?callable $deleteArticle = null
     ) {
         $this->connectorStore = new PdoConnectorStore($pdo, $siteUrl);
         $this->findArticle = $findArticle;
         $this->createArticle = $createArticle;
         $this->updateArticle = $updateArticle;
         $this->storeImage = $storeImage;
+        $this->deleteArticle = $deleteArticle;
+    }
+
+    public function supportsDelete(): bool
+    {
+        return $this->deleteArticle !== null;
+    }
+
+    public function deleteArticle(string $externalArticleId): bool
+    {
+        if ($this->deleteArticle === null) {
+            throw new \GrowWithAI\WebsiteConnector\Exceptions\ConnectorHttpException(
+                'NOT_SUPPORTED',
+                'Delete callback is not configured on LaravelEloquentAdapter.',
+                501
+            );
+        }
+        return (bool) ($this->deleteArticle)($externalArticleId);
     }
 
     public function isEphemeral(): bool

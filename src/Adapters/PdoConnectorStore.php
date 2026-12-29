@@ -36,6 +36,11 @@ class PdoConnectorStore implements DatabaseAdapterInterface, NonceStoreInterface
         $this->migrate();
     }
 
+    public function getMediaOutputDir(): ?string
+    {
+        return $this->mediaOutputDir;
+    }
+
     public function isEphemeral(): bool
     {
         return false;
@@ -43,52 +48,55 @@ class PdoConnectorStore implements DatabaseAdapterInterface, NonceStoreInterface
 
     public function migrate(): void
     {
-        $this->pdo->exec('
+        $driver = strtolower((string) $this->pdo->getAttribute(\PDO::ATTR_DRIVER_NAME));
+        $longText = $driver === 'mysql' ? 'LONGTEXT' : 'TEXT';
+
+        $this->pdo->exec("
             CREATE TABLE IF NOT EXISTS gwa_articles (
-                customer_article_id TEXT PRIMARY KEY,
-                external_article_id TEXT NOT NULL UNIQUE,
-                slug TEXT NOT NULL,
+                customer_article_id VARCHAR(64) PRIMARY KEY,
+                external_article_id VARCHAR(191) NOT NULL UNIQUE,
+                slug VARCHAR(255) NOT NULL,
                 title TEXT NOT NULL,
-                excerpt TEXT NOT NULL DEFAULT \'\',
-                content_html TEXT NOT NULL,
-                content_markdown TEXT NOT NULL DEFAULT \'\',
-                seo_title TEXT NOT NULL DEFAULT \'\',
-                seo_description TEXT NOT NULL DEFAULT \'\',
+                excerpt TEXT NOT NULL,
+                content_html {$longText} NOT NULL,
+                content_markdown {$longText} NOT NULL,
+                seo_title TEXT NOT NULL,
+                seo_description TEXT NOT NULL,
                 canonical_url TEXT,
                 featured_image_url TEXT,
                 featured_image_alt_text TEXT,
-                categories_json TEXT NOT NULL DEFAULT \'[]\',
-                tags_json TEXT NOT NULL DEFAULT \'[]\',
-                author_name TEXT,
-                status TEXT NOT NULL DEFAULT \'draft\',
+                categories_json TEXT NOT NULL,
+                tags_json TEXT NOT NULL,
+                author_name VARCHAR(255),
+                status VARCHAR(32) NOT NULL DEFAULT 'draft',
                 published_url TEXT,
-                published_at TEXT,
-                scheduled_for TEXT,
-                language TEXT NOT NULL DEFAULT \'en\',
+                published_at VARCHAR(64),
+                scheduled_for VARCHAR(64),
+                language VARCHAR(16) NOT NULL DEFAULT 'en',
                 is_test_article INTEGER NOT NULL DEFAULT 0,
-                updated_at TEXT NOT NULL,
-                created_at TEXT NOT NULL
+                updated_at VARCHAR(64) NOT NULL,
+                created_at VARCHAR(64) NOT NULL
             )
-        ');
+        ");
         $this->pdo->exec('
             CREATE TABLE IF NOT EXISTS gwa_nonces (
-                site_id TEXT NOT NULL,
-                nonce TEXT NOT NULL,
-                expires_at INTEGER NOT NULL,
-                created_at INTEGER NOT NULL,
+                site_id VARCHAR(120) NOT NULL,
+                nonce VARCHAR(160) NOT NULL,
+                expires_at BIGINT NOT NULL,
+                created_at BIGINT NOT NULL,
                 PRIMARY KEY (site_id, nonce)
             )
         ');
-        $this->pdo->exec('
+        $this->pdo->exec("
             CREATE TABLE IF NOT EXISTS gwa_idempotency (
-                site_id TEXT NOT NULL,
-                idempotency_key TEXT NOT NULL,
+                site_id VARCHAR(120) NOT NULL,
+                idempotency_key VARCHAR(191) NOT NULL,
                 status_code INTEGER NOT NULL,
-                response_json TEXT NOT NULL,
-                created_at TEXT NOT NULL,
+                response_json {$longText} NOT NULL,
+                created_at VARCHAR(64) NOT NULL,
                 PRIMARY KEY (site_id, idempotency_key)
             )
-        ');
+        ");
     }
 
     public function healthCheck(): bool
@@ -144,8 +152,31 @@ class PdoConnectorStore implements DatabaseAdapterInterface, NonceStoreInterface
 
     public function saveIdempotencyRecord(string $siteId, string $key, int $statusCode, array $body): void
     {
-        $stmt = $this->pdo->prepare('INSERT OR IGNORE INTO gwa_idempotency (site_id, idempotency_key, status_code, response_json, created_at) VALUES (?, ?, ?, ?, ?)');
+        $driver = strtolower((string) $this->pdo->getAttribute(\PDO::ATTR_DRIVER_NAME));
+        $sql = match ($driver) {
+            'pgsql' => 'INSERT INTO gwa_idempotency (site_id, idempotency_key, status_code, response_json, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (site_id, idempotency_key) DO NOTHING',
+            'mysql' => 'INSERT IGNORE INTO gwa_idempotency (site_id, idempotency_key, status_code, response_json, created_at) VALUES (?, ?, ?, ?, ?)',
+            default => 'INSERT OR IGNORE INTO gwa_idempotency (site_id, idempotency_key, status_code, response_json, created_at) VALUES (?, ?, ?, ?, ?)',
+        };
+        $stmt = $this->pdo->prepare($sql);
         $stmt->execute([$siteId, $key, $statusCode, json_encode($body, JSON_UNESCAPED_SLASHES), gmdate('c')]);
+    }
+
+    public function deleteArticle(string $externalArticleId): bool
+    {
+        $this->pdo->beginTransaction();
+        try {
+            $stmt = $this->pdo->prepare('DELETE FROM gwa_articles WHERE external_article_id = ?');
+            $stmt->execute([$externalArticleId]);
+            $deleted = $stmt->rowCount() > 0;
+            $this->pdo->commit();
+            return $deleted;
+        } catch (\Throwable $e) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        }
     }
 
     public function findArticleByExternalId(string $externalArticleId): ?array
@@ -285,6 +316,15 @@ class PdoConnectorStore implements DatabaseAdapterInterface, NonceStoreInterface
         $stmt = $this->pdo->query("SELECT * FROM gwa_articles WHERE is_test_article = 0 AND status = 'published' ORDER BY created_at DESC");
         $rows = $stmt ? $stmt->fetchAll(\PDO::FETCH_ASSOC) : [];
         return array_map(fn(array $r): array => $this->mapRow($r), $rows);
+    }
+
+    /** @return array<string, mixed>|null */
+    public function getPublicArticleBySlug(string $slug): ?array
+    {
+        $stmt = $this->pdo->prepare("SELECT * FROM gwa_articles WHERE slug = ? AND is_test_article = 0 AND status = 'published' LIMIT 1");
+        $stmt->execute([$slug]);
+        $row = $stmt->fetch(\PDO::FETCH_ASSOC);
+        return $row ? $this->mapRow($row) : null;
     }
 
     /** @param array<string, mixed> $row

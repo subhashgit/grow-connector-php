@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../vendor/autoload.php';
 
+use GrowWithAI\WebsiteConnector\Adapters\LaravelEloquentAdapter;
 use GrowWithAI\WebsiteConnector\Adapters\PdoConnectorStore;
 use GrowWithAI\WebsiteConnector\CanonicalSigner;
 use GrowWithAI\WebsiteConnector\ConnectorRouter;
+use GrowWithAI\WebsiteConnector\GrowWithAiConnector;
 use GrowWithAI\WebsiteConnector\MediaDownloader;
 
 $monorepoVectorsPath = __DIR__ . '/../../website-connector-protocol/vectors/protocol-v1-vectors.json';
@@ -37,6 +39,24 @@ $creds = [
 ];
 
 $fixedNow = (int) $vectors['fixedNowTimestamp'];
+
+assertTrue(CanonicalSigner::SDK_VERSION === '1.1.0', 'PHP SDK_VERSION must be 1.1.0');
+assertTrue(CanonicalSigner::PROTOCOL_VERSION === '1.0', 'PHP PROTOCOL_VERSION must be 1.0');
+
+// 0. Unconfigured credentials must fail cleanly with HTTP 503 CREDENTIALS_NOT_CONFIGURED
+$unconfiguredRes = ConnectorRouter::dispatch('GET', '/api/growwithai/v1/health', [], '', [
+    'credentials' => ['siteId' => '', 'keyId' => '', 'signingSecret' => ''],
+    'adapter' => $store,
+    'nonceStore' => $store,
+    'framework' => 'php-test',
+    'requireHttps' => false,
+]);
+assertTrue(
+    $unconfiguredRes['status'] === 503
+        && ($unconfiguredRes['body']['error']['code'] ?? null) === 'CREDENTIALS_NOT_CONFIGURED'
+        && ($unconfiguredRes['body']['authenticationReady'] ?? true) === false,
+    'Missing server credentials must return HTTP 503 CREDENTIALS_NOT_CONFIGURED'
+);
 
 // 1. Validate canonical test vectors byte-for-byte
 foreach ($vectors['validCases'] as $idx => $vc) {
@@ -164,5 +184,150 @@ assertTrue($ssrfBlocked, 'SSRF metadata IP must be blocked');
 
 array_map('unlink', glob($imgDir . '/*') ?: []);
 @rmdir($imgDir);
+
+// 6. v1.1.0 Media serving, traversal protection, PUT & DELETE, LaravelEloquentAdapter & GrowWithAiConnector zero-config
+$v11Dir = sys_get_temp_dir() . '/gwa-php-v11-' . bin2hex(random_bytes(4));
+$v11Db = $v11Dir . '/connector.sqlite';
+$v11Media = $v11Dir . '/media';
+mkdir($v11Media, 0775, true);
+
+$envMap = [
+    'GROWWITHAI_SITE_ID' => $creds['siteId'],
+    'GROWWITHAI_KEY_ID' => $creds['keyId'],
+    'GROWWITHAI_SIGNING_SECRET' => $creds['signingSecret'],
+    'GROWWITHAI_SQLITE_PATH' => $v11Db,
+    'GROWWITHAI_MEDIA_DIR' => $v11Media,
+    'GWA_REQUIRE_HTTPS' => 'false',
+    'SITE_URL' => 'https://php-v11.example.com',
+];
+
+$artCreate = json_encode([
+    'externalArticleId' => 'php-crud-1',
+    'title' => 'Zero Config PHP Article',
+    'slug' => 'zero-config-php-article',
+    'contentHtml' => '<p>Clean PHP</p>',
+    'featuredImage' => ['url' => 'https://cdn.example.com/banner.png', 'altText' => 'Banner'],
+    'status' => 'published',
+], JSON_THROW_ON_ERROR);
+
+$createRes = GrowWithAiConnector::dispatchFromGlobals([
+    'env' => $envMap,
+    'dbPath' => $v11Db,
+    'mediaDir' => $v11Media,
+    'siteUrl' => 'https://php-v11.example.com',
+    'method' => 'POST',
+    'requestUri' => '/api/growwithai/v1/articles',
+    'headers' => CanonicalSigner::signRequest('POST', '/api/growwithai/v1/articles', $creds['siteId'], $creds['keyId'], $creds['signingSecret'], $artCreate, 'idem-php-crud-1', $fixedNow, 'nonce_php_crud_1'),
+    'rawBody' => $artCreate,
+    'requireHttps' => false,
+    'nowSec' => $fixedNow,
+    'customMediaFetcher' => static fn(string $u): array => ['bytes' => $tinyPng, 'mimeType' => 'image/png'],
+]);
+assertTrue($createRes['status'] === 201 && !empty($createRes['body']['featuredImageUrl']), 'Zero-config GrowWithAiConnector create failed');
+
+$imgFile = basename((string) parse_url((string) $createRes['body']['featuredImageUrl'], PHP_URL_PATH));
+$mediaRes = GrowWithAiConnector::dispatchFromGlobals([
+    'env' => $envMap,
+    'dbPath' => $v11Db,
+    'mediaDir' => $v11Media,
+    'siteUrl' => 'https://php-v11.example.com',
+    'method' => 'GET',
+    'requestUri' => "/api/growwithai/v1/media/{$imgFile}",
+    'headers' => [],
+    'requireHttps' => false,
+]);
+assertTrue(
+    $mediaRes['status'] === 200
+        && !empty($mediaRes['isBinary'])
+        && ($mediaRes['rawBody'] ?? '') === $tinyPng
+        && ($mediaRes['headers']['X-Content-Type-Options'] ?? '') === 'nosniff',
+    'Safe /media/{filename} binary serving failed'
+);
+
+$travRes = GrowWithAiConnector::dispatchFromGlobals([
+    'env' => $envMap,
+    'dbPath' => $v11Db,
+    'mediaDir' => $v11Media,
+    'method' => 'GET',
+    'requestUri' => '/api/growwithai/v1/media/..%2Fconnector.sqlite',
+    'headers' => [],
+    'requireHttps' => false,
+]);
+assertTrue(in_array($travRes['status'], [401, 404], true), 'Path traversal must be rejected');
+
+$putPayload = json_encode(['title' => 'Updated via PUT', 'status' => 'published'], JSON_THROW_ON_ERROR);
+$putRes = GrowWithAiConnector::dispatchFromGlobals([
+    'env' => $envMap,
+    'dbPath' => $v11Db,
+    'mediaDir' => $v11Media,
+    'siteUrl' => 'https://php-v11.example.com',
+    'method' => 'PUT',
+    'requestUri' => '/api/growwithai/v1/articles/php-crud-1',
+    'headers' => CanonicalSigner::signRequest('PUT', '/api/growwithai/v1/articles/php-crud-1', $creds['siteId'], $creds['keyId'], $creds['signingSecret'], $putPayload, '', $fixedNow, 'nonce_php_crud_2'),
+    'rawBody' => $putPayload,
+    'requireHttps' => false,
+    'nowSec' => $fixedNow,
+]);
+assertTrue($putRes['status'] === 200, 'PUT /articles/{id} failed');
+$published = GrowWithAiConnector::getPublishedArticleBySlug('zero-config-php-article', 'https://php-v11.example.com', ['dbPath' => $v11Db, 'mediaDir' => $v11Media]);
+assertTrue($published !== null && $published['title'] === 'Updated via PUT', 'Published slug lookup after PUT failed');
+
+$delRes = GrowWithAiConnector::dispatchFromGlobals([
+    'env' => $envMap,
+    'dbPath' => $v11Db,
+    'mediaDir' => $v11Media,
+    'siteUrl' => 'https://php-v11.example.com',
+    'method' => 'DELETE',
+    'requestUri' => '/api/growwithai/v1/articles/php-crud-1',
+    'headers' => CanonicalSigner::signRequest('DELETE', '/api/growwithai/v1/articles/php-crud-1', $creds['siteId'], $creds['keyId'], $creds['signingSecret'], '', '', $fixedNow, 'nonce_php_crud_3'),
+    'rawBody' => '',
+    'requireHttps' => false,
+    'nowSec' => $fixedNow,
+]);
+assertTrue($delRes['status'] === 200 && ($delRes['body']['deleted'] ?? false) === true, 'DELETE /articles/{id} failed');
+assertTrue(GrowWithAiConnector::listPublishedArticles('https://php-v11.example.com', ['dbPath' => $v11Db, 'mediaDir' => $v11Media]) === [], 'Deleted article still present');
+
+// LaravelEloquentAdapter without delete -> 501; with delete -> 200
+$eloquentNoDel = new LaravelEloquentAdapter(
+    new PDO('sqlite::memory:'),
+    'https://laravel-test.example.com',
+    static fn(string $id): ?array => null,
+    static fn(array $a): array => $a,
+    static fn(string $id, array $p): ?array => null
+);
+$eloquentDelRes = ConnectorRouter::dispatch(
+    'DELETE',
+    '/api/growwithai/v1/articles/missing-del',
+    CanonicalSigner::signRequest('DELETE', '/api/growwithai/v1/articles/missing-del', $creds['siteId'], $creds['keyId'], $creds['signingSecret'], '', '', $fixedNow, 'nonce_php_el_1'),
+    '',
+    ['credentials' => $creds, 'adapter' => $eloquentNoDel, 'nonceStore' => $eloquentNoDel, 'requireHttps' => false, 'nowSec' => $fixedNow]
+);
+assertTrue($eloquentDelRes['status'] === 501, 'LaravelEloquentAdapter without delete callback must return 501 NOT_SUPPORTED');
+
+$eloquentWithDel = new LaravelEloquentAdapter(
+    new PDO('sqlite::memory:'),
+    'https://laravel-test.example.com',
+    static fn(string $id): ?array => null,
+    static fn(array $a): array => $a,
+    static fn(string $id, array $p): ?array => null,
+    null,
+    static fn(string $id): bool => $id === 'el-1'
+);
+$eloquentOkRes = ConnectorRouter::dispatch(
+    'DELETE',
+    '/api/growwithai/v1/articles/el-1',
+    CanonicalSigner::signRequest('DELETE', '/api/growwithai/v1/articles/el-1', $creds['siteId'], $creds['keyId'], $creds['signingSecret'], '', '', $fixedNow, 'nonce_php_el_2'),
+    '',
+    ['credentials' => $creds, 'adapter' => $eloquentWithDel, 'nonceStore' => $eloquentWithDel, 'requireHttps' => false, 'nowSec' => $fixedNow]
+);
+assertTrue($eloquentOkRes['status'] === 200 && ($eloquentOkRes['body']['deleted'] ?? false) === true, 'LaravelEloquentAdapter delete callback failed');
+
+$doc = GrowWithAiConnector::doctor($envMap);
+assertTrue($doc['ok'] === true && !str_contains(json_encode($doc), $creds['signingSecret']), 'Doctor must succeed and never leak signing secret');
+
+array_map('unlink', glob($v11Media . '/*') ?: []);
+@rmdir($v11Media);
+@unlink($v11Db);
+@rmdir(dirname($v11Db));
 
 echo "PHP_CONNECTOR_TESTS_PASSED\n";

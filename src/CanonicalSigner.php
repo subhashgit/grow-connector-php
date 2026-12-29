@@ -11,10 +11,60 @@ class CanonicalSigner
 {
     public const PROTOCOL_VERSION = '1.0';
     public const SCHEMA_VERSION = '2026-01';
-    public const SDK_VERSION = '1.0.0';
+    public const SDK_VERSION = '1.1.0';
     public const MAX_SKEW_SECONDS = 300;
     public const NONCE_TTL_SECONDS = 600;
     public const MAX_BODY_BYTES = 2097152; // 2 MB
+
+    /**
+     * Load GrowWithAI connector credentials from environment variables or a provided map.
+     *
+     * @param array<string, mixed>|null $env
+     * @return array{
+     *   siteId:string,
+     *   keyId:string,
+     *   signingSecret:string,
+     *   secondaryKeyId:?string,
+     *   secondarySigningSecret:?string,
+     *   secondaryExpiresAt:?string,
+     *   revokedKeyIds:array<int, string>
+     * }
+     */
+    public static function credentialsFromEnv(?array $env = null): array
+    {
+        $get = static function (string $key) use ($env): string {
+            if ($env !== null && array_key_exists($key, $env) && $env[$key] !== null) {
+                return trim((string) $env[$key]);
+            }
+            if (array_key_exists($key, $_ENV) && $_ENV[$key] !== null) {
+                return trim((string) $_ENV[$key]);
+            }
+            if (array_key_exists($key, $_SERVER) && $_SERVER[$key] !== null) {
+                return trim((string) $_SERVER[$key]);
+            }
+            $val = getenv($key);
+            return is_string($val) ? trim($val) : '';
+        };
+
+        $revokedRaw = $get('GROWWITHAI_REVOKED_KEY_IDS');
+        $revoked = $revokedRaw !== ''
+            ? array_values(array_filter(array_map('trim', explode(',', $revokedRaw)), static fn(string $v): bool => $v !== ''))
+            : [];
+
+        $secKeyId = $get('GROWWITHAI_SECONDARY_KEY_ID');
+        $secSecret = $get('GROWWITHAI_SECONDARY_SIGNING_SECRET');
+        $secExp = $get('GROWWITHAI_SECONDARY_EXPIRES_AT');
+
+        return [
+            'siteId' => $get('GROWWITHAI_SITE_ID'),
+            'keyId' => $get('GROWWITHAI_KEY_ID'),
+            'signingSecret' => $get('GROWWITHAI_SIGNING_SECRET'),
+            'secondaryKeyId' => $secKeyId !== '' ? $secKeyId : null,
+            'secondarySigningSecret' => $secSecret !== '' ? $secSecret : null,
+            'secondaryExpiresAt' => $secExp !== '' ? $secExp : null,
+            'revokedKeyIds' => $revoked,
+        ];
+    }
 
     public static function buildCanonicalString(
         string $method,
@@ -121,6 +171,19 @@ class CanonicalSigner
 
         $sigHeader = $norm['x-gwa-signature'] ?? '';
         $authHeader = $norm['authorization'] ?? '';
+        $hasHmacCreds = !empty($credentials['siteId'])
+            && !empty($credentials['keyId'])
+            && (!empty($credentials['signingSecret']) || !empty($credentials['secondarySigningSecret']));
+        $hasBearerCreds = !empty($credentials['siteId']) && !empty($credentials['bearerToken']) && $sigHeader === '' && str_starts_with($authHeader, 'Bearer ');
+
+        if (!$hasHmacCreds && !$hasBearerCreds) {
+            throw new ConnectorHttpException(
+                'CREDENTIALS_NOT_CONFIGURED',
+                'GrowWithAI connector credentials are not configured on the server (set GROWWITHAI_SITE_ID, GROWWITHAI_KEY_ID, GROWWITHAI_SIGNING_SECRET).',
+                503
+            );
+        }
+
         if ($sigHeader === '' && str_starts_with($authHeader, 'Bearer ') && !empty($credentials['bearerToken'])) {
             $token = trim(substr($authHeader, 7));
             if (!hash_equals((string) $credentials['bearerToken'], $token)) {
